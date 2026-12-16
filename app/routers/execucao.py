@@ -47,17 +47,34 @@ def listar_tarefas_do_dia(
     data_consulta = data or hoje_br()
     dia_abrev = DIA_SEMANA_ABREV[data_consulta.weekday()]
 
-    tarefas = db.query(Tarefa).filter(Tarefa.estudante_id == estudante_id, Tarefa.ativo == True).all()
-    tarefas_do_dia = [t for t in tarefas if dia_abrev in t.dias_semana]
-    if not tarefas_do_dia:
+    # Todas as tarefas do estudante (ativas e inativas) e as execuções já
+    # registradas na data. Uma consulta para cada, em vez de uma por tarefa.
+    tarefas = db.query(Tarefa).filter(Tarefa.estudante_id == estudante_id).all()
+    if not tarefas:
         return []
 
-    # Uma consulta para todas as execuções do dia (em vez de uma por tarefa)
     execucoes = db.query(Execucao).filter(
-        Execucao.tarefa_id.in_([t.id for t in tarefas_do_dia]),
+        Execucao.tarefa_id.in_([t.id for t in tarefas]),
         Execucao.data == data_consulta,
     ).all()
     execucao_por_tarefa = {e.tarefa_id: e for e in execucoes}
+
+    # Regra de exibição:
+    # 1) Tarefa ativa programada para o dia da semana da data: aparece
+    #    (com a execução, se houver; senão, como pendente).
+    # 2) Tarefa que JÁ TEM execução registrada na data, mas saiu da programação
+    #    por edição dos dias ou por desativação: aparece com o status gravado,
+    #    para que o histórico não "suma". Tarefas desativadas só entram assim
+    #    em datas passadas; no dia de hoje elas deixam de aparecer na hora.
+    #    Nunca aparecem como pendentes, porque só entram se houver execução.
+    hoje = hoje_br()
+    tarefas_do_dia = [
+        t for t in tarefas
+        if (t.ativo and dia_abrev in t.dias_semana)
+        or (t.id in execucao_por_tarefa and (t.ativo or data_consulta < hoje))
+    ]
+    if not tarefas_do_dia:
+        return []
 
     # E uma consulta para os nomes de quem concluiu
     autores_ids = {
