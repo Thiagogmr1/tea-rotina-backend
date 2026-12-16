@@ -1,26 +1,32 @@
-import random
+import secrets
 import string
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import exigir_papel
+from app.dependencies import exigir_papel, get_current_user
 from app.models.estudante import Estudante
 from app.models.usuario import Usuario, PapelUsuario
 from app.models.vinculo import Vinculo, TipoVinculo
 from app.models.codigo_vinculo import CodigoVinculo
-from app.schemas.estudante import EstudanteCreate, EstudanteCreateResponse, EstudanteResponse
-from typing import List
-from app.dependencies import get_current_user
-from app.schemas.estudante import EstudanteVinculadoResponse
+from app.schemas.estudante import (
+    EstudanteCreate,
+    EstudanteCreateResponse,
+    EstudanteResponse,
+    EstudanteVinculadoResponse,
+)
 
 router = APIRouter(prefix="/estudantes", tags=["Estudantes"])
 
 
 def gerar_codigo(tamanho: int = 6) -> str:
+    # secrets (e não random): o código dá acesso aos dados de uma criança,
+    # então não pode ser previsível.
     caracteres = string.ascii_uppercase + string.digits
-    return "".join(random.choices(caracteres, k=tamanho))
+    return "".join(secrets.choice(caracteres) for _ in range(tamanho))
 
 
 @router.post("", response_model=EstudanteCreateResponse, status_code=201)
@@ -53,7 +59,11 @@ def criar_estudante(
         codigo = gerar_codigo()
         tentativas += 1
         if tentativas > 5:
-            raise Exception("Erro ao gerar código único")
+            db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail="Não foi possível gerar um código único. Tente novamente.",
+            )
 
     expira_em = datetime.now(timezone.utc) + timedelta(days=7)
     codigo_vinculo = CodigoVinculo(estudante_id=estudante.id, codigo=codigo, expira_em=expira_em)
@@ -68,6 +78,16 @@ def criar_estudante(
         expira_em=expira_em.isoformat(),
     )
 
+
+@router.get("", response_model=List[EstudanteVinculadoResponse])
+def listar_todos_estudantes(
+    db: Session = Depends(get_db),
+    gestor: Usuario = Depends(exigir_papel(PapelUsuario.gestor)),
+):
+    """Lista TODOS os estudantes. Só gestor (usado para escolher a quem vincular a equipe)."""
+    return db.query(Estudante).order_by(Estudante.nome).all()
+
+
 @router.get("/meus", response_model=List[EstudanteVinculadoResponse])
 def listar_meus_estudantes(
     db: Session = Depends(get_db),
@@ -79,5 +99,6 @@ def listar_meus_estudantes(
     ).all()
 
     estudante_ids = [v.estudante_id for v in vinculos]
-    estudantes = db.query(Estudante).filter(Estudante.id.in_(estudante_ids)).all()
-    return estudantes   
+    if not estudante_ids:
+        return []
+    return db.query(Estudante).filter(Estudante.id.in_(estudante_ids)).all()

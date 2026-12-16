@@ -4,6 +4,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict
 from app.models.tarefa import TipoTarefa
 from app.models.execucao import StatusExecucao
+from app.models.usuario import PapelUsuario
 
 class TarefaDoDiaResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -15,6 +16,8 @@ class TarefaDoDiaResponse(BaseModel):
     status: StatusExecucao
     execucao_id: Optional[uuid.UUID] = None
     concluido_em: Optional[datetime] = None
+    concluido_por_nome: Optional[str] = None
+    concluido_por_papel: Optional[PapelUsuario] = None
 
 class ConcluirTarefaRequest(BaseModel):
     tarefa_id: uuid.UUID

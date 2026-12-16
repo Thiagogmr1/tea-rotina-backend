@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.config import settings
 from app.database import engine, Base
 from app.models import usuario, estudante, vinculo, codigo_vinculo, tarefa, execucao
 from app.routers import estudante as estudante_router
@@ -21,12 +22,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="TEA Rotina API", lifespan=lifespan)
 
+# CORS só afeta chamadas feitas direto do navegador (ex.: Flutter Web).
+# O painel Next.js chama o backend pelo servidor e o app Android não usa CORS.
+LOCALHOST_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # em produção, restringimos para o domínio real do app
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origins_lista,
+    allow_origin_regex=LOCALHOST_REGEX if settings.cors_allow_localhost else None,
+    allow_credentials=False,  # o JWT vai no header Authorization, não em cookie
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(estudante_router.router)

@@ -1,12 +1,13 @@
+import uuid
 from datetime import date as date_type, datetime, timezone
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import exigir_papel
-from app.models.estudante import Estudante
+from app.dependencies import exigir_papel, get_current_user
 from app.models.usuario import Usuario, PapelUsuario
 from app.models.vinculo import Vinculo
 from app.models.tarefa import Tarefa
@@ -18,28 +19,63 @@ router = APIRouter(tags=["Execuções"])
 
 DIA_SEMANA_ABREV = {0: "seg", 1: "ter", 2: "qua", 3: "qui", 4: "sex", 5: "sab", 6: "dom"}
 
+# "Hoje" sempre no fuso do Brasil, nunca em UTC.
+FUSO_BR = ZoneInfo("America/Sao_Paulo")
+
+
+def hoje_br() -> date_type:
+    return datetime.now(FUSO_BR).date()
+
 
 @router.get("/estudantes/{estudante_id}/tarefas-do-dia", response_model=List[TarefaDoDiaResponse])
 def listar_tarefas_do_dia(
-    estudante_id: str,
+    estudante_id: uuid.UUID,
     data: Optional[date_type] = Query(default=None),
     db: Session = Depends(get_db),
+    usuario: Usuario = Depends(get_current_user),
 ):
-    estudante = db.query(Estudante).filter(Estudante.id == estudante_id).first()
-    if not estudante:
-        raise HTTPException(status_code=404, detail="Estudante não encontrado")
+    # Só quem tem vínculo ativo com o estudante pode ver as tarefas dele.
+    # (Estudante inexistente também cai aqui, sem revelar se o ID existe.)
+    vinculo = db.query(Vinculo).filter(
+        Vinculo.usuario_id == usuario.id,
+        Vinculo.estudante_id == estudante_id,
+        Vinculo.ativo == True,
+    ).first()
+    if not vinculo:
+        raise HTTPException(status_code=403, detail="Você não tem acesso a este estudante.")
 
-    data_consulta = data or datetime.now(timezone.utc).date()
+    data_consulta = data or hoje_br()
     dia_abrev = DIA_SEMANA_ABREV[data_consulta.weekday()]
 
     tarefas = db.query(Tarefa).filter(Tarefa.estudante_id == estudante_id, Tarefa.ativo == True).all()
     tarefas_do_dia = [t for t in tarefas if dia_abrev in t.dias_semana]
+    if not tarefas_do_dia:
+        return []
+
+    # Uma consulta para todas as execuções do dia (em vez de uma por tarefa)
+    execucoes = db.query(Execucao).filter(
+        Execucao.tarefa_id.in_([t.id for t in tarefas_do_dia]),
+        Execucao.data == data_consulta,
+    ).all()
+    execucao_por_tarefa = {e.tarefa_id: e for e in execucoes}
+
+    # E uma consulta para os nomes de quem concluiu
+    autores_ids = {
+        e.concluido_por_usuario_id for e in execucoes if e.concluido_por_usuario_id
+    }
+    autor_por_id = {}
+    if autores_ids:
+        autores = db.query(Usuario).filter(Usuario.id.in_(autores_ids)).all()
+        autor_por_id = {a.id: a for a in autores}
 
     resultado = []
     for tarefa in tarefas_do_dia:
-        execucao = db.query(Execucao).filter(
-            Execucao.tarefa_id == tarefa.id, Execucao.data == data_consulta
-        ).first()
+        execucao = execucao_por_tarefa.get(tarefa.id)
+        autor = (
+            autor_por_id.get(execucao.concluido_por_usuario_id)
+            if execucao and execucao.concluido_por_usuario_id
+            else None
+        )
         resultado.append(TarefaDoDiaResponse(
             tarefa_id=tarefa.id,
             titulo=tarefa.titulo,
@@ -49,6 +85,8 @@ def listar_tarefas_do_dia(
             status=execucao.status if execucao else StatusExecucao.pendente,
             execucao_id=execucao.id if execucao else None,
             concluido_em=execucao.concluido_em if execucao else None,
+            concluido_por_nome=autor.nome if autor else None,
+            concluido_por_papel=autor.papel if autor else None,
         ))
 
     resultado.sort(key=lambda t: t.horario_previsto)
@@ -82,11 +120,27 @@ def concluir_tarefa(
     if not vinculo:
         raise HTTPException(status_code=403, detail="Usuário não está vinculado a este estudante")
 
-    data_execucao = dados.data or datetime.now(timezone.utc).date()
+    if not tarefa.ativo:
+        raise HTTPException(status_code=400, detail="Esta tarefa foi desativada e não pode ser concluída.")
+
+    # Só é possível concluir no próprio dia (data de hoje no Brasil).
+    hoje = hoje_br()
+    data_execucao = dados.data or hoje
+    if data_execucao != hoje:
+        raise HTTPException(status_code=400, detail="Só é possível concluir a tarefa no próprio dia.")
+
+    # E só se o dia da semana de hoje estiver entre os dias programados.
+    if DIA_SEMANA_ABREV[data_execucao.weekday()] not in tarefa.dias_semana:
+        raise HTTPException(status_code=400, detail="Esta tarefa não está programada para hoje.")
 
     execucao = db.query(Execucao).filter(
         Execucao.tarefa_id == dados.tarefa_id, Execucao.data == data_execucao
     ).first()
+
+    # Já concluída: devolve como está, sem sobrescrever horário nem autor.
+    if execucao and execucao.status == StatusExecucao.concluida:
+        return execucao
+
     if not execucao:
         execucao = Execucao(tarefa_id=dados.tarefa_id, data=data_execucao)
         db.add(execucao)
