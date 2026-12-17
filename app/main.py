@@ -10,6 +10,8 @@ from app.routers import vinculo as vinculo_router
 from app.routers import tarefa as tarefa_router
 from app.routers import execucao as execucao_router
 from app.routers import auth as auth_router
+from app.routers import codigo_vinculo as codigo_vinculo_router
+from app.routers import senha as senha_router  # NOVO
 from app.scheduler import scheduler, iniciar_scheduler
 
 
@@ -41,6 +43,8 @@ app.include_router(vinculo_router.router)
 app.include_router(tarefa_router.router)
 app.include_router(execucao_router.router)
 app.include_router(auth_router.router)
+app.include_router(codigo_vinculo_router.router)
+app.include_router(senha_router.router)  # NOVO
 
 
 @app.get("/")
